@@ -138,7 +138,7 @@ function App() {
     const date = new Date()
     return new Date(date.getFullYear(), date.getMonth(), 1)
   })
-  const [filter, setFilter] = useState<ReservationFilter>('Upcoming')
+  const [filter, setFilter] = useState<ReservationFilter>('All')
   const [query, setQuery] = useState('')
   const [modal, setModal] = useState<'add' | 'edit' | 'details' | 'signin' | null>(null)
   const [activeReservation, setActiveReservation] = useState<Reservation | null>(null)
@@ -148,45 +148,82 @@ function App() {
   const [saving, setSaving] = useState(false)
   const [parsing, setParsing] = useState(false)
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
   const [notice, setNotice] = useState('')
   const [userEmail, setUserEmail] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const resumeForm = useRef<'add' | 'edit' | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  const loadVersion = useRef(0)
+  const currentUserId = useRef('')
 
   const loadCloudReservations = useCallback(async () => {
     if (!supabase) return
-    const { data: { user }, error: authError } = await supabase.auth.getUser()
-    if (authError && !isAuthSessionMissingError(authError)) throw authError
-    if (!user) {
-      setUserEmail('')
-      setReservations([])
-      setModal('signin')
-      return
+    const version = ++loadVersion.current
+    try {
+      const { data: { user }, error: authError } = await supabase.auth.getUser()
+      if (version !== loadVersion.current) return
+      if (authError && !isAuthSessionMissingError(authError)) throw authError
+      if (!user) {
+        setUserEmail('')
+        setReservations([])
+        setLoadError('')
+        setModal('signin')
+        return
+      }
+      setUserEmail(user.email ?? '')
+      const { data, error: queryError } = await supabase.from('reservations').select('*').eq('user_id', user.id).order('arrival_date')
+      if (version !== loadVersion.current) return
+      if (queryError) throw queryError
+      setReservations((data ?? []).map(reservationFromRow))
+      setLoadError('')
+    } catch (cause) {
+      if (version !== loadVersion.current) return
+      const detail = cause && typeof cause === 'object' && 'message' in cause ? String(cause.message) : ''
+      setLoadError(detail ? `Could not load reservations. ${detail}` : 'Could not load reservations.')
+    } finally {
+      if (version === loadVersion.current) setLoading(false)
     }
-    setUserEmail(user.email ?? '')
-    const { data, error: loadError } = await supabase.from('reservations').select('*').eq('user_id', user.id).order('arrival_date')
-    if (loadError) throw loadError
-    setReservations((data ?? []).map((row) => reservationFromRow(row as Record<string, unknown>)))
   }, [])
 
   useEffect(() => {
-    let active = true
-    const load = async () => {
-      if (!isSupabaseConfigured) {
+    if (!supabase) return
+    let scheduledLoad: number | undefined
+    const invalidateLoad = () => {
+      window.clearTimeout(scheduledLoad)
+      return ++loadVersion.current
+    }
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event !== 'INITIAL_SESSION' && event !== 'SIGNED_IN' && event !== 'SIGNED_OUT') return
+      const userId = session?.user.id ?? ''
+      if (event === 'SIGNED_IN' && userId === currentUserId.current) return
+      const version = invalidateLoad()
+      currentUserId.current = userId
+      setUserEmail('')
+      setReservations([])
+      setActiveReservation(null)
+      setDraft(newDraft())
+      setVoucher(null)
+      setLoadError('')
+      setError('')
+      if (event === 'SIGNED_OUT') {
+        resumeForm.current = null
+        setLoading(false)
+        setModal('signin')
         return
       }
-      try {
-        await loadCloudReservations()
-      } catch (loadError) {
-        if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load reservations.')
-      } finally {
-        if (active) setLoading(false)
-      }
+      setLoading(true)
+      setModal(null)
+      // Run the authenticated request after Supabase finishes the auth callback.
+      scheduledLoad = window.setTimeout(() => {
+        if (version === loadVersion.current) void loadCloudReservations()
+      }, 0)
+    })
+    return () => {
+      invalidateLoad()
+      subscription.unsubscribe()
     }
-    void load()
-    return () => { active = false }
   }, [loadCloudReservations])
 
   useEffect(() => {
@@ -194,7 +231,7 @@ function App() {
     let active = true
     const channel = supabase.channel('reservation-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, () => {
-        if (active) void loadCloudReservations().catch((loadError: unknown) => setError(loadError instanceof Error ? loadError.message : 'Could not sync reservations.'))
+        if (active) void loadCloudReservations()
       })
       .subscribe()
     return () => {
@@ -393,6 +430,8 @@ function App() {
     try {
       const { error: signInError } = await supabase.auth.signInWithPassword({ email, password })
       if (signInError) throw signInError
+      setPassword('')
+      setLoading(true)
       setModal(resumeForm.current)
       resumeForm.current = null
       await loadCloudReservations()
@@ -410,9 +449,6 @@ function App() {
       setError(signOutError.message)
       return
     }
-    setUserEmail('')
-    setReservations([])
-    setModal('signin')
   }
 
   const filteredReservations = sortedReservations.filter((reservation) => {
@@ -494,7 +530,14 @@ function App() {
           {!isSupabaseConfigured && <div className="demo-notice"><span className="demo-dot" /><span><strong>Local only</strong> — reservations are saved in this browser and won’t sync across devices. Configure Supabase for secure, private storage.</span></div>}
           {error && !modal && <div className="inline-error" role="alert">{error}<button type="button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={15} /></button></div>}
 
-          {loading ? <div className="loading-state"><span className="loader" />Loading reservations…</div> : <>
+          {loading ? <div className="loading-state"><span className="loader" />Loading reservations…</div> : loadError ? (
+            <EmptyState title="Reservations unavailable" detail={loadError} action="Retry" onClick={() => {
+              setLoading(true)
+              void loadCloudReservations()
+            }} />
+          ) : isSupabaseConfigured && !userEmail ? (
+            <EmptyState title="Sign in to see reservations" detail="Use the owner account for this property." action="Sign in" onClick={() => setModal('signin')} />
+          ) : <>
             {page === 'Home' && <section className="home-page">
               <div className="stats-grid">
                 <article className="stat-card"><div className="stat-top"><span className="stat-icon green"><Icon name="calendar" /></span><span className="stat-trend">On the horizon</span></div><div className="stat-value">{upcoming.length.toString().padStart(2, '0')}</div><div className="stat-label">Upcoming reservations</div><div className="stat-foot">Looking ahead, one stay at a time</div></article>
