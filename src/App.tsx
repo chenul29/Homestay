@@ -1,3 +1,4 @@
+import { isAuthSessionMissingError } from '@supabase/supabase-js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
@@ -151,12 +152,13 @@ function App() {
   const [userEmail, setUserEmail] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const resumeForm = useRef<'add' | 'edit' | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
 
   const loadCloudReservations = useCallback(async () => {
     if (!supabase) return
     const { data: { user }, error: authError } = await supabase.auth.getUser()
-    if (authError) throw authError
+    if (authError && !isAuthSessionMissingError(authError)) throw authError
     if (!user) {
       setUserEmail('')
       setReservations([])
@@ -227,6 +229,11 @@ function App() {
     setVoucher(null)
     setParsing(false)
     setError('')
+    if (isSupabaseConfigured && !userEmail) {
+      resumeForm.current = 'add'
+      setModal('signin')
+      return
+    }
     setModal('add')
   }
 
@@ -292,8 +299,14 @@ function App() {
     try {
       if (isSupabaseConfigured && supabase) {
         const { data: { user }, error: authError } = await supabase.auth.getUser()
-        if (authError) throw authError
-        if (!user) throw new Error('Please sign in again before saving.')
+        if (authError && !isAuthSessionMissingError(authError)) throw authError
+        if (!user) {
+          resumeForm.current = activeReservation ? 'edit' : 'add'
+          setReservations([])
+          setUserEmail('')
+          setModal('signin')
+          return
+        }
         if (voucher) {
           voucherPath = `${user.id}/${id}/${crypto.randomUUID()}.pdf`
           uploadedVoucherPath = voucherPath
@@ -380,7 +393,8 @@ function App() {
     try {
       const { error: signInError } = await supabase.auth.signInWithPassword({ email, password })
       if (signInError) throw signInError
-      setModal(null)
+      setModal(resumeForm.current)
+      resumeForm.current = null
       await loadCloudReservations()
     } catch (signInError) {
       setError(signInError instanceof Error ? signInError.message : 'Could not sign in.')
