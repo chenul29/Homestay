@@ -257,6 +257,18 @@ function App() {
 
   const sortedReservations = useMemo(() => [...reservations].sort((a, b) => a.arrivalDate.localeCompare(b.arrivalDate)), [reservations])
   const upcoming = sortedReservations.filter((reservation) => reservation.arrivalDate >= today())
+  const nextStay = upcoming[0]
+  const revenue = new Map<string, number>()
+  let pricedStays = 0
+  for (const stay of upcoming) {
+    const nights = dateOffset(stay.departureDate, stay.arrivalDate)
+    const rooms = Number(stay.rooms)
+    const rate = Number(stay.ratePerRoom)
+    if (!(nights > 0 && rooms > 0 && rate >= 0 && Number.isFinite(rate) && stay.ratePerRoom?.trim())) continue
+    const currency = stay.currency || 'USD'
+    revenue.set(currency, (revenue.get(currency) ?? 0) + nights * rooms * Math.round(rate * 100))
+    pricedStays++
+  }
   const arrivalsToday = reservations.filter((reservation) => reservation.arrivalDate === today())
   const departuresToday = reservations.filter((reservation) => reservation.departureDate === today())
 
@@ -541,8 +553,20 @@ function App() {
             {page === 'Home' && <section className="home-page">
               <div className="stats-grid">
                 <article className="stat-card"><div className="stat-top"><span className="stat-icon green"><Icon name="calendar" /></span><span className="stat-trend">On the horizon</span></div><div className="stat-value">{upcoming.length.toString().padStart(2, '0')}</div><div className="stat-label">Upcoming reservations</div><div className="stat-foot">Looking ahead, one stay at a time</div></article>
-                <article className="stat-card"><div className="stat-top"><span className="stat-icon sand"><Icon name="arrow" /></span><span className="stat-trend">Check-ins</span></div><div className="stat-value">{arrivalsToday.length.toString().padStart(2, '0')}</div><div className="stat-label">Arrivals today</div><div className="stat-foot">{arrivalsToday.length ? 'A warm welcome awaits' : 'No arrivals on the calendar'}</div></article>
-                <article className="stat-card"><div className="stat-top"><span className="stat-icon sage"><Icon name="arrow" /></span><span className="stat-trend">Check-outs</span></div><div className="stat-value">{departuresToday.length.toString().padStart(2, '0')}</div><div className="stat-label">Departures today</div><div className="stat-foot">{departuresToday.length ? 'Time to say goodbye' : 'No departures on the calendar'}</div></article>
+                <article className="stat-card">
+                  <div className="stat-top"><span className="stat-icon sand"><Icon name="bed" /></span><span className="stat-label">Expected revenue</span></div>
+                  <div className="stat-value stat-detail">{revenue.size ? Array.from(revenue, ([currency, cents]) => (
+                    <div key={currency}>{currency} {(cents / 100).toLocaleString('en', { maximumFractionDigits: 2 })}</div>
+                  )) : upcoming.length ? 'Unavailable' : '0'}</div>
+                  <div className="stat-foot">{pricedStays} of {upcoming.length} upcoming stays priced</div>
+                </article>
+                <article className="stat-card">
+                  <div className="stat-top"><span className="stat-icon sage"><Icon name="calendar" /></span><span className="stat-label">Next homestay reservation</span></div>
+                  <div className="stat-value stat-detail">{nextStay ? nextStay.guestName || 'Guest name not added' : 'No upcoming stays'}</div>
+                  {nextStay && <button className="text-button" type="button" onClick={() => openDetails(nextStay)}>
+                    {formatDate(nextStay.arrivalDate)} <Icon name="chevronRight" size={14} />
+                  </button>}
+                </article>
               </div>
               <div className="home-columns">
                 <section className="panel upcoming-panel">

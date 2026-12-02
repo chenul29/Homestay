@@ -1921,3 +1921,8 @@
     font-size: 9px;
   }
 }
+
+.stat-card .stat-detail {
+  font-size: 1.6rem;
+  overflow-wrap: anywhere;
+}
